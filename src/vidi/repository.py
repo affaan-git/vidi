@@ -7,7 +7,7 @@ import stat
 import subprocess
 import time
 from functools import lru_cache
-from typing import Callable
+from typing import Callable, Iterator
 
 from . import languages
 from .data import parse_patch_sections
@@ -165,23 +165,29 @@ def _linguist_attributes(
 
 
 def _flag(value: str | None) -> bool | None:
-    if value in ("set", "true"):
-        return True
-    if value in ("unset", "false"):
-        return False
-    return None
+    if value is None:
+        return None
+    return value not in ("unset", "false")
 
 
-# Languages detected from file contents, keyed by path and content version.
-_detected: dict[tuple, str | None] = {}
+# Generated flags and languages, keyed by path and content version.
+_detected: dict[tuple, tuple[bool, str | None]] = {}
+# Whether each path matches a vendored and a documentation pattern.
+_checked: dict[str, tuple[bool, bool]] = {}
 DETECTED_LIMIT = 200_000
 _UNREAD = object()
+DEFERRED_LIMIT = 32 * 1024 * 1024
+
+# GitHub shows no languages for trees this large.
+TREE_LIMIT = 100_000
+# Longer paths cannot be checked out and slow Linguist's path patterns.
+PATH_LIMIT = 4096
 
 
 def _classify(
     paths: list[str],
     attributes: dict[str, dict[str, str]],
-    read: Callable[[list[str]], dict[str, str]],
+    read: Callable[[list[str]], Iterator[tuple[str, bytes]]],
     sizes: dict[str, int],
     versions: dict[str, tuple],
 ) -> dict[str, str]:
@@ -189,74 +195,114 @@ def _classify(
 
     `versions` identifies each file's contents, for reusing earlier detections.
     """
-    pending: list[tuple[str, str | None, bool | None]] = []
-    wanted: list[str] = []
-    known: dict[str, str | None] = {}
+    pending: list[tuple[str, bool, str | None, bool | None, bool | None]] = []
+    wanted: dict[str, tuple[tuple, bool]] = {}
+    known: dict[str, tuple[bool, str | None]] = {}
+    budget = languages.Budget()
+    paths = [path for path in paths if len(path) <= PATH_LIMIT]
+    if len(_checked) > DETECTED_LIMIT:
+        _checked.clear()
+    unchecked = []
+    for path in paths:
+        if path not in _checked:
+            if languages.needs_path_check(path):
+                unchecked.append(path)
+            else:
+                _checked[path] = (False, False)
+    checks = languages.detect_in_workers([(path,) for path in unchecked], budget)
+    _checked.update(zip(unchecked, checks))
     for path in paths:
         marks = attributes.get(path, {})
         vendored = _flag(marks.get("linguist-vendored"))
         documentation = _flag(marks.get("linguist-documentation"))
-        if vendored or (vendored is None and languages.is_vendored(path)):
+        generated = _flag(marks.get("linguist-generated"))
+        by_pattern = _checked[path]
+        if vendored or (vendored is None and by_pattern[0]):
             continue
-        if documentation or (documentation is None and languages.is_documentation(path)):
+        if documentation or (documentation is None and by_pattern[1]):
             continue
-        if _flag(marks.get("linguist-generated")):
+        if generated:
             continue
-        forced = languages.find(marks.get("linguist-language"))
-        # Linguist leaves empty files without a language unless one is set.
-        if forced is None and sizes[path] == 0:
-            continue
+        name = marks.get("linguist-language")
+        named = name not in (None, "unset")
+        forced = languages.find(name) if named and name != "set" else None
         detectable = _flag(marks.get("linguist-detectable"))
-        pending.append((path, forced, detectable))
-        if forced is None and languages.needs_content(path, detectable):
-            cached = _detected.get(versions[path], _UNREAD)
+        pending.append((path, named, forced, generated, detectable))
+        if generated is None or not named:
+            exact = detectable is True
+            key = (*versions[path], exact)
+            cached = _detected.get(key, _UNREAD)
             if cached is _UNREAD:
-                wanted.append(path)
+                wanted[path] = (key, exact)
             else:
                 known[path] = cached
     if wanted:
         if len(_detected) > DETECTED_LIMIT:
             _detected.clear()
-        contents = read(wanted)
-        items = []
-        for path in wanted:
-            content = contents.get(path)
-            if content is not None and "\0" in content:
-                known[path] = None
-            else:
-                items.append((path, content))
-        for (path, _), language in zip(items, languages.detect_contents(items)):
-            known[path] = language
-        for path in wanted:
-            _detected[versions[path]] = known[path]
+        deferred: list[tuple[str, bytes, int, bool]] = []
+
+        def send() -> None:
+            for (path, *_), found in zip(deferred, languages.detect_in_workers(deferred, budget)):
+                known[path] = found
+            deferred.clear()
+
+        held = 0
+        for path, content in read([path for path in wanted if sizes[path]]):
+            exact = wanted[path][1]
+            try:
+                known[path] = languages.analyze(
+                    path, content, sizes[path], exact, languages.DEFER
+                )
+            except languages.Slow:
+                deferred.append((path, content, sizes[path], exact))
+                held += len(content)
+                if held > DEFERRED_LIMIT:
+                    send()
+                    held = 0
+        send()
+        for path, (key, _) in wanted.items():
+            if path not in known:
+                known[path] = languages.analyze(path, b"", sizes[path])
+            _detected[key] = known[path]
     names: dict[str, str] = {}
-    for path, forced, detectable in pending:
-        language = forced or (known[path] if path in known else languages.detect(path))
+    for path, named, forced, generated, detectable in pending:
+        found_generated, detected = known.get(path, (False, None))
+        if generated is None and found_generated:
+            continue
+        language = forced if named else detected
         if language and languages.counted(language, detectable):
             names[path] = languages.group(language)
     return names
 
 
-def _read_worktree(repo_dir: str, paths: list[str]) -> dict[str, str]:
-    contents = {}
+# Skips a file swapped for a link or pipe.
+_OPEN_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_BINARY", 0)
+)
+
+
+def _read_worktree(repo_dir: str, paths: list[str]) -> Iterator[tuple[str, bytes]]:
     for path in paths:
         try:
-            with open(os.path.join(repo_dir, path), "rb") as handle:
-                start = handle.read(languages.CONTENT_LIMIT)
+            with open(os.open(os.path.join(repo_dir, path), _OPEN_FLAGS), "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    continue
+                start = handle.read(languages.READ_LIMIT)
         except OSError:
             continue
-        contents[path] = start.decode("utf-8", errors="replace")
-    return contents
+        yield path, start
 
 
-def _read_blobs(repo_dir: str, object_ids: dict[str, str]) -> dict[str, str]:
-    """The start of each blob's text, keyed like `object_ids`.
+def _read_blobs(repo_dir: str, object_ids: dict[str, str]) -> Iterator[tuple[str, bytes]]:
+    """The start of each blob, keyed like `object_ids`.
 
     Blobs are asked for one at a time and only the start of each is kept in memory.
     """
-    contents: dict[str, str] = {}
     if not object_ids:
-        return contents
+        return
     try:
         process = subprocess.Popen(
             _git_command(["cat-file", "--batch"]),
@@ -266,7 +312,7 @@ def _read_blobs(repo_dir: str, object_ids: dict[str, str]) -> dict[str, str]:
             stderr=subprocess.DEVNULL,
         )
     except OSError:
-        return contents
+        return
     with process:
         requests, replies = process.stdin, process.stdout
         try:
@@ -280,7 +326,7 @@ def _read_blobs(repo_dir: str, object_ids: dict[str, str]) -> dict[str, str]:
                 if len(header) < 3:
                     continue
                 size = int(header[2])
-                start = replies.read(min(size, languages.CONTENT_LIMIT))
+                start = replies.read(min(size, languages.READ_LIMIT))
                 # The rest of the object and the newline after it.
                 left = size - len(start) + 1
                 while left > 0:
@@ -289,10 +335,9 @@ def _read_blobs(repo_dir: str, object_ids: dict[str, str]) -> dict[str, str]:
                         break
                     left -= len(skipped)
                 if header[1] == b"blob":
-                    contents[key] = start.decode("utf-8", errors="replace")
+                    yield key, start
         except (OSError, ValueError):
             pass
-    return contents
 
 
 def _totals(
@@ -321,7 +366,11 @@ def scan_languages(
     """The work tree's languages, counted the way GitHub's Linguist counts them."""
     sizes: dict[str, int] = {}
     versions: dict[str, tuple] = {}
-    for path in list_worktree_paths(repo_dir):
+    listed = list_worktree_paths(repo_dir)
+    folders = {path[:end] for path in listed for end, char in enumerate(path) if char == "/"}
+    if len(listed) >= TREE_LIMIT or len(folders) >= TREE_LIMIT:
+        return [], {}
+    for path in listed:
         if _in_ignored_dir(path, ignore_dirs):
             continue
         try:
@@ -506,7 +555,10 @@ class RepoService:
     ) -> tuple[list[LanguageStat], dict[str, list[str]]]:
         """Language breakdown of the whole tree at a commit from `git ls-tree`,
         with the same rules and excludes as the working-tree scan."""
-        output = run_git(self.repo_dir, ["ls-tree", "-r", "-l", "-z", commit_hash])
+        output = run_git(self.repo_dir, ["ls-tree", "-r", "-t", "-l", "-z", commit_hash])
+        kinds = [record.split()[1] for record in output.split("\0") if "\t" in record]
+        if kinds.count("blob") >= TREE_LIMIT or kinds.count("tree") >= TREE_LIMIT:
+            return [], {}
         sizes: dict[str, int] = {}
         object_ids: dict[str, str] = {}
         for record in output.split("\0"):
@@ -515,7 +567,7 @@ class RepoService:
             # Linguist skips submodules and sym links which git stores with mode 120000.
             if not path or len(parts) < 4 or parts[1] != "blob" or parts[0] == "120000":
                 continue
-            if _in_ignored_dir(path, self.ignore_dirs):
+            if _in_ignored_dir(path, self.extra_ignored_dirs):
                 continue
             sizes[path] = int(parts[3]) if parts[3].isdigit() else 0
             object_ids[path] = parts[2]
@@ -556,7 +608,7 @@ class RepoService:
 
     def _count_scanned_files(self) -> int:
         _, files_by_language = scan_languages(
-            self.repo_dir, self.language_mode, self.exclude_languages, self.ignore_dirs
+            self.repo_dir, self.language_mode, self.exclude_languages, self.extra_ignored_dirs
         )
         return sum(len(files) for files in files_by_language.values())
 
@@ -579,7 +631,7 @@ class RepoService:
             self.repo_dir,
             self.language_mode,
             self.exclude_languages,
-            self.ignore_dirs,
+            self.extra_ignored_dirs,
         )
         scanned_file_count = sum(len(files) for files in files_by_language.values())
         self._cached_scanned_file_count = scanned_file_count

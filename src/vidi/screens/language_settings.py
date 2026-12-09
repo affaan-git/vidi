@@ -88,7 +88,7 @@ class LanguageSettingsScreen(ModalScreen[Optional[dict]]):
                 placeholder="e.g. HTML, CSS, Shell",
                 id="language-exclude",
             )
-            yield Label("Also ignore directories (comma separated)")
+            yield Label("Ignore directories (comma separated)")
             yield Input(
                 value=", ".join(self._ignore_dirs),
                 placeholder="e.g. vendor, generated",
