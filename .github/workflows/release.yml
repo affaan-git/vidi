@@ -22,6 +22,12 @@ jobs:
         run: |
           version=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
           test "v$version" = "$GITHUB_REF_NAME"
+      - name: Run tests
+        env:
+          XDG_CONFIG_HOME: ${{ runner.temp }}/vidi-config
+        run: |
+          pip install -e ".[test]"
+          pytest -q
       - name: Build
         run: |
           pip install build twine

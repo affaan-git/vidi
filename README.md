@@ -165,7 +165,7 @@ The command palette additionally exposes these settings:
   `Enter` before it selects a commit. "Graph: commit table follows as you move"
   switches back to the default.
 - "Language settings" chooses whether languages are measured by bytes or file
-  count, which languages to exclude, and which extra directories the scan skips.
+  count, which languages to exclude, and which directories the scan skips.
 - "Change theme" picks a theme. "Reset theme to default" switches back to the default.
 - "Wrap lines in diffs" and "Wrap lines in file view" choose whether long lines
   wrap or scroll sideways. Diffs wrap by default.
