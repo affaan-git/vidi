@@ -722,8 +722,9 @@ class CommitDetailScreen(DebouncedResize, ModalScreen[None]):
         if self.show_full_patch:
             current.append("Full Patch", style=make_style(palette.muted, bold=True))
             current.append("  ", style=make_style(palette.muted))
+            total = len(self.detail.patch_sections)
             current.append(
-                f"{len(self.detail.patch_sections)} files",
+                f"{total} {'file' if total == 1 else 'files'}",
                 style=make_style(palette.foreground),
             )
         else:

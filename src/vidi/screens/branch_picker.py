@@ -123,8 +123,7 @@ class BranchPickerScreen(ModalScreen[Optional[str]]):
         self._refresh_options()
 
     def _apply_theme(self) -> None:
-        # Frame colors come from the registered theme via CSS $vars with only the
-        # screen dim needing the palette's alpha-blended overlay.
+        # The frame colors come from CSS and the screen dim from the palette.
         self._theme_palette = resolve_theme_palette(self.app.current_theme)
         self.styles.background = self._theme_palette.overlay
 

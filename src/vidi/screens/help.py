@@ -127,8 +127,7 @@ class HelpScreen(ModalScreen[None]):
 
     def on_mount(self) -> None:
         palette = resolve_theme_palette(self.app.current_theme)
-        # Frame color comes from the registered theme via CSS with only the screen
-        # dim needing the palette's alpha-blended overlay.
+        # The frame colors come from CSS and the screen dim from the palette.
         self.styles.background = palette.overlay
         self.query_one("#help-title", Static).styles.color = palette.foreground
         self.query_one("#help-hint", Static).styles.color = palette.muted

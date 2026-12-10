@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -145,7 +146,7 @@ class FileViewScreen(ModalScreen[None]):
 
     def _render_view(self) -> None:
         palette = resolve_theme_palette(self.app.current_theme)
-        title = Text()
+        title = Text(no_wrap=True, overflow="ellipsis")
         title.append(f"{self._path}  ", style=make_style(palette.foreground, bold=True))
         title.append(f"at {self._commit_hash[:7]}", style=make_style(palette.muted))
         if len(self._files) > 1:
@@ -153,13 +154,18 @@ class FileViewScreen(ModalScreen[None]):
                 f"  ({self._index + 1}/{len(self._files)})",
                 style=make_style(palette.muted),
             )
+        matches = Text(no_wrap=True)
         if self._query:
             if self._match_lines:
                 info = f"  {self._current_match + 1}/{len(self._match_lines)} matches"
-                title.append(info, style=make_style(palette.primary))
+                matches.append(info, style=make_style(palette.primary))
             else:
-                title.append("  no matches", style=make_style(palette.muted))
-        self.query_one("#file-view-title", Static).update(title)
+                matches.append("  no matches", style=make_style(palette.muted))
+        row = Table.grid(expand=True)
+        row.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+        row.add_column(justify="right", no_wrap=True)
+        row.add_row(title, matches)
+        self.query_one("#file-view-title", Static).update(row)
 
     # Search
 

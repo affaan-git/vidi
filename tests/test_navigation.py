@@ -820,6 +820,48 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
                     prompt = str(options.get_option_at_index(index).prompt)
                     self.assertEqual(prompt.startswith("\u25cf"), prompt[2:] in screen._changed)
 
+    async def test_full_patch_title_counts_one_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = new_repo(tmp)
+            write_file(repo, "app.py", "print(1)\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "first")
+            app = VidiApp(*load_repo(repo))
+            async with app.run_test() as pilot:
+                await pilot.press("enter")
+                await pilot.pause()
+                await pilot.press("p")
+                await pilot.pause()
+                title = app.screen.query_one("#commit-detail-patch-title", Static)
+                text = plain_text(title.content, width=title.content_region.width)
+                self.assertIn("1 file", text)
+                self.assertNotIn("1 files", text)
+
+    async def test_file_view_title_stays_on_one_line(self) -> None:
+        from vidi.screens.file_view import FileViewScreen
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = new_repo(tmp)
+            path = "src/" + "a_long_folder_name/" * 5 + "module.py"
+            write_file(repo, path, "alpha\nbeta\nalpha\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "first")
+            context, service = load_repo(repo)
+            head = service.get_branch_data(context.current_branch).commits[0].commit_hash
+            app = VidiApp(context, service)
+            async with app.run_test(size=(64, 30)) as pilot:
+                app.push_screen(FileViewScreen(service, head, [path], 0))
+                await pilot.pause()
+                await pilot.pause()
+                await pilot.press("slash")
+                for char in "alpha":
+                    await pilot.press(char)
+                await pilot.pause()
+                title = app.screen.query_one("#file-view-title", Static)
+                lines = plain_text(title.content, width=title.content_region.width).splitlines()
+                self.assertEqual(len(lines), 1, lines)
+                self.assertTrue(lines[0].rstrip().endswith("1/2 matches"), lines)
+
     async def test_commit_files_browser_marks_changed_and_filters(self) -> None:
         import re
 
