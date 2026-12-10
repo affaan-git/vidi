@@ -12,7 +12,7 @@ from vidi import languages, linguist_data, repository
 from vidi.docs import README
 from vidi.repository import RepoService, scan_languages
 
-from sample_repo import commit_files, git, new_repo, write_file
+from sample_repo import git, new_repo, write_file
 
 OBJECTIVE_C_HEADER = "#import <Foundation/Foundation.h>\n@interface Thing : NSObject\n@end\n"
 
@@ -421,7 +421,7 @@ class ScanTests(unittest.TestCase):
             repo = new_repo(tmp)
             for path, content in files.items():
                 write_file(repo, path, content)
-            git(repo, "add", "-A")
+            git(repo, "-c", "core.autocrlf=false", "add", "-A")
             git(repo, "commit", "-q", "-m", "first")
             paths = list(files)
             ids = {path: git(repo, "rev-parse", f"HEAD:{path}").strip() for path in paths}
@@ -552,12 +552,15 @@ class ScanTests(unittest.TestCase):
             self.assertEqual(found, {"Python": ["app.py"], "Objective-C": ["lib/thing.h"]})
 
     def test_paths_over_the_limit_are_skipped(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = new_repo(tmp)
-            long_path = ("a" * 250 + "/") * 20 + "x.py"
-            commit_files(repo, {"app.py": "print(1)\n", long_path: "print(1)\n"}, "first")
-            _, found = RepoService(repo).get_commit_language_stats("HEAD")
-            self.assertEqual(found, {"Python": ["app.py"]})
+        paths = ["app.py", ("a" * 250 + "/") * 20 + "x.py"]
+        names = repository._classify(
+            paths,
+            {},
+            lambda wanted: ((path, b"print(1)\n") for path in wanted),
+            {path: 9 for path in paths},
+            {path: ("limit", path) for path in paths},
+        )
+        self.assertEqual(names, {"app.py": "Python"})
 
     def test_trees_at_the_size_limit_have_no_languages(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
