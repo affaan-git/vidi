@@ -262,7 +262,7 @@ def _classify(
         send()
         for path, (key, _) in wanted.items():
             if path not in known:
-                known[path] = languages.analyze(path, b"", sizes[path])
+                known[path] = languages.analyze(path, b"", sizes[path], risky=languages.SKIP)
             _detected[key] = known[path]
     names: dict[str, str] = {}
     for path, named, forced, generated, detectable in pending:
