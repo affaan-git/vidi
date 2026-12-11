@@ -1,4 +1,4 @@
-"""Binding groups and resize debouncing shared by the screens."""
+"""Binding groups, messages and resize debouncing shared by the screens."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ JUMP_GROUP = Binding.Group("Jump", compact=True)
 COMMIT_GROUP = Binding.Group("Commit", compact=True)
 SEARCH_GROUP = Binding.Group("Search", compact=True)
 BACK_GROUP = Binding.Group("Back", compact=True)
+
+FILES_MISSING = "File contents are missing from this partial clone."
 
 # Delay before re-rendering after a burst of resize events.
 RESIZE_DEBOUNCE_SECONDS = 0.05

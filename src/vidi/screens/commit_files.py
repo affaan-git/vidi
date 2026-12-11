@@ -119,6 +119,9 @@ class CommitFilesScreen(ModalScreen[None]):
             return sorted(files_by_language.get(self._language, []))
         return list(self._service.get_commit_files(self._commit_hash))
 
+    def reload_files(self) -> None:
+        self._reload()
+
     def _reload(self) -> None:
         """Re-read the current commit's files and change set, then render."""
         self._all_files = self._files_for_current()

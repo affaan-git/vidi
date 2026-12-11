@@ -90,6 +90,15 @@ def save_wrap_diffs(value: bool) -> None:
     _set("wrap_diffs", bool(value))
 
 
+def load_fetch_missing_files() -> bool:
+    """Whether git may fetch files missing from a partial clone."""
+    return bool(_load().get("fetch_missing_files", False))
+
+
+def save_fetch_missing_files(value: bool) -> None:
+    _set("fetch_missing_files", bool(value))
+
+
 def _str_list(value: object) -> list[str]:
     if not isinstance(value, list):
         return []

@@ -12,6 +12,7 @@ from . import config
 from .models import RepoContext, RepoScanSnapshot
 from .repository import RepoService
 from .screens import HelpScreen, MainScreen
+from .screens.fetch_prompt import FetchPromptScreen
 from .screens.language_settings import LanguageSettingsScreen
 from .theme import APP_THEME_NAME, app_themes
 
@@ -43,6 +44,10 @@ class VidiApp(App[None]):
         # Whether long lines wrap in the file view and in diffs.
         self.wrap_file_view = config.load_wrap_file_view()
         self.wrap_diffs = config.load_wrap_diffs()
+        # Whether git may fetch files missing from a partial clone.
+        self.fetch_missing_files = config.load_fetch_missing_files()
+        self.service.set_fetching(self.fetch_missing_files)
+        self._fetch_offered = False
 
     def _snapshot_of(self, context: RepoContext) -> RepoScanSnapshot:
         return RepoScanSnapshot(
@@ -117,6 +122,16 @@ class VidiApp(App[None]):
             "Toggle whether long lines in diffs and patches wrap or scroll sideways",
             self._command_toggle_wrap_diffs,
         )
+        fetch_label = (
+            "Stop fetching missing files in partial clones"
+            if self.fetch_missing_files
+            else "Fetch missing files in partial clones"
+        )
+        yield SystemCommand(
+            fetch_label,
+            "Toggle whether git may download missing files from a partial clone's remote",
+            self._command_toggle_fetch_missing_files,
+        )
         yield SystemCommand(
             "Language settings",
             "Choose how languages are measured and what the scan skips",
@@ -167,9 +182,31 @@ class VidiApp(App[None]):
         config.save_wrap_diffs(self.wrap_diffs)
         self._apply_wrap_settings()
 
+    def _command_toggle_fetch_missing_files(self) -> None:
+        self.fetch_missing_files = not self.fetch_missing_files
+        config.save_fetch_missing_files(self.fetch_missing_files)
+        self.service.set_fetching(self.fetch_missing_files)
+        self._call_on_screens("reload_files")
+
+    def offer_fetching(self) -> None:
+        """Ask once whether to fetch files missing from this partial clone."""
+        remote = self.service.promisor_remote()
+        if self._fetch_offered or remote is None or self.service.fetching():
+            return
+        self._fetch_offered = True
+        self.call_later(self.push_screen, FetchPromptScreen(*remote), self._apply_fetch_choice)
+
+    def _apply_fetch_choice(self, fetch: bool) -> None:
+        if fetch:
+            self.service.set_fetching(True)
+            self._call_on_screens("reload_files")
+
     def _apply_wrap_settings(self) -> None:
+        self._call_on_screens("apply_wrap_settings")
+
+    def _call_on_screens(self, name: str) -> None:
         for screen in list(self.screen_stack):
-            handler = getattr(screen, "apply_wrap_settings", None)
+            handler = getattr(screen, name, None)
             if callable(handler):
                 handler()
 

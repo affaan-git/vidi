@@ -169,6 +169,9 @@ The command palette additionally exposes these settings:
 - "Change theme" picks a theme. "Reset theme to default" switches back to the default.
 - "Wrap lines in diffs" and "Wrap lines in file view" choose whether long lines
   wrap or scroll sideways. Diffs wrap by default.
+- "Fetch missing files in partial clones" chooses whether git can download
+  missing files from a partial clone's remote. Off by default and prompted when
+  needed.
 
 ## Development
 

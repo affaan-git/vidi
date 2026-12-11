@@ -58,6 +58,16 @@ def _git_command(args: list[str]) -> list[str]:
     ]
 
 
+# Keeps git from fetching files missing from a partial clone.
+_NO_FETCH = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
+# Repositories with missing files git may fetch.
+_fetching: set[str] = set()
+
+
+def _git_env(repo_dir: str) -> dict[str, str] | None:
+    return None if repo_dir in _fetching else {**os.environ, **_NO_FETCH}
+
+
 def run_git(
     repo_dir: str, args: list[str], *, errors: str = "replace", input: str | None = None
 ) -> str:
@@ -71,6 +81,7 @@ def run_git(
         output = subprocess.check_output(
             _git_command(args),
             cwd=repo_dir,
+            env=_git_env(repo_dir),
             encoding="utf-8",
             errors=errors,
             stderr=subprocess.PIPE,
@@ -307,6 +318,7 @@ def _read_blobs(repo_dir: str, object_ids: dict[str, str]) -> Iterator[tuple[str
         process = subprocess.Popen(
             _git_command(["cat-file", "--batch"]),
             cwd=repo_dir,
+            env=_git_env(repo_dir),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -478,12 +490,93 @@ class RepoService:
         self.extra_ignored_dirs = set(extra_ignored_dirs or set())
         self._cached_scanned_file_count: int | None = None
         self._origin_head: str | None = None
+        # Commits with changes or trees needing files missing from this partial clone.
+        self._changes_missing: set[str] = set()
+        self._trees_missing: set[str] = set()
         # Per-instance caches. A class-level lru_cache would keep every service alive.
         self.get_branch_data = lru_cache(maxsize=64)(self._branch_data)
         self.get_commit_detail = lru_cache(maxsize=256)(self._commit_detail)
         self.get_commit_language_stats = lru_cache(maxsize=128)(self._commit_language_stats)
         self.get_commit_files = lru_cache(maxsize=128)(self._commit_files)
         self.get_branch_divergence = lru_cache(maxsize=256)(self._branch_divergence)
+        self.promisor_remote = lru_cache(maxsize=1)(self._promisor_remote)
+
+    def _promisor_remote(self) -> tuple[str, str] | None:
+        """The name and address of the remote a partial clone fetches missing files
+        from, or None when the repository is not a partial clone."""
+        pattern = r"^(remote\..*\.promisor|extensions\.partialclone)$"
+        try:
+            output = run_git(self.repo_dir, ["config", "--get-regexp", pattern])
+        except RuntimeError:
+            return None
+        for line in output.splitlines():
+            key, _, value = line.partition(" ")
+            if key == "extensions.partialclone":
+                name = value
+            elif value.lower() in ("", "true", "yes", "on", "1"):
+                name = key[len("remote.") : -len(".promisor")]
+            else:
+                continue
+            try:
+                address = run_git(self.repo_dir, ["config", "--get", f"remote.{name}.url"])
+            except RuntimeError:
+                address = ""
+            return name, address.strip()
+        return None
+
+    def _without_contents(self) -> bool:
+        """Whether files may be missing here and git must not fetch them."""
+        return not self.fetching() and self.promisor_remote() is not None
+
+    def fetching(self) -> bool:
+        return self.repo_dir in _fetching
+
+    def set_fetching(self, allowed: bool) -> None:
+        """Whether git may fetch files missing from this partial clone, until vidi closes."""
+        if allowed == self.fetching():
+            return
+        if allowed:
+            _fetching.add(self.repo_dir)
+        else:
+            _fetching.discard(self.repo_dir)
+        self._changes_missing.clear()
+        self._trees_missing.clear()
+        self.invalidate_cached_git_data()
+
+    def changes_missing(self, commit_hash: str) -> bool:
+        """Whether the commit's counts and patch need files missing from this partial clone."""
+        return commit_hash in self._changes_missing
+
+    def tree_missing(self, commit_hash: str) -> bool:
+        """Whether the commit's languages need files missing from this partial clone."""
+        return commit_hash in self._trees_missing
+
+    def _any_missing(self, object_ids: list[str]) -> bool:
+        if not object_ids or not self._without_contents():
+            return False
+        try:
+            output = run_git(
+                self.repo_dir,
+                ["cat-file", "--batch-check"],
+                input="".join(f"{object_id}\n" for object_id in object_ids),
+            )
+        except RuntimeError:
+            # Git before 2.44 stops at the first missing object instead of listing it.
+            return True
+        return any(line.endswith(" missing") for line in output.splitlines())
+
+    def file_missing(self, commit_hash: str, path: str) -> bool:
+        """Whether the file at the commit is missing from this partial clone."""
+        if not self._without_contents():
+            return False
+        try:
+            object_id = run_git(
+                self.repo_dir,
+                ["rev-parse", "--verify", "--end-of-options", f"{commit_hash}:{path}"],
+            ).strip()
+        except RuntimeError:
+            return False
+        return self._any_missing([object_id])
 
     def invalidate_cached_git_data(self) -> None:
         self.get_branch_data.cache_clear()
@@ -555,7 +648,13 @@ class RepoService:
     ) -> tuple[list[LanguageStat], dict[str, list[str]]]:
         """Language breakdown of the whole tree at a commit from `git ls-tree`,
         with the same rules and excludes as the working-tree scan."""
-        output = run_git(self.repo_dir, ["ls-tree", "-r", "-t", "-l", "-z", commit_hash])
+        try:
+            output = run_git(self.repo_dir, ["ls-tree", "-r", "-t", "-l", "-z", commit_hash])
+        except RuntimeError:
+            if not self._without_contents():
+                raise
+            self._trees_missing.add(commit_hash)
+            return [], {}
         kinds = [record.split()[1] for record in output.split("\0") if "\t" in record]
         if kinds.count("blob") >= TREE_LIMIT or kinds.count("tree") >= TREE_LIMIT:
             return [], {}
@@ -571,6 +670,9 @@ class RepoService:
                 continue
             sizes[path] = int(parts[3]) if parts[3].isdigit() else 0
             object_ids[path] = parts[2]
+        if self._any_missing(list(object_ids.values())):
+            self._trees_missing.add(commit_hash)
+            return [], {}
         paths = list(sizes)
         names = _classify(
             paths,
@@ -651,20 +753,25 @@ class RepoService:
         # A merge lists its files against the first parent, like the commit detail.
         # Older git ignores the config and repeats a merge once per parent.
         # Only the first list is kept.
-        files_out = run_git(
-            self.repo_dir,
-            [
-                "-c",
-                "log.diffMerges=first-parent",
-                "log",
-                "-m",
-                "--find-renames",
-                "--pretty=format:%x01%H",
-                "--name-only",
-                "--end-of-options",
-                branch,
-            ],
-        )
+        files_log = [
+            "-c",
+            "log.diffMerges=first-parent",
+            "log",
+            "-m",
+            "--find-renames",
+            "--pretty=format:%x01%H",
+            "--name-only",
+            "--end-of-options",
+            branch,
+        ]
+        try:
+            files_out = run_git(self.repo_dir, files_log)
+        except RuntimeError:
+            if not self._without_contents():
+                raise
+            # Without the files a rename lists both of its paths.
+            files_log[files_log.index("--find-renames")] = "--no-renames"
+            files_out = run_git(self.repo_dir, files_log)
 
         files_by_commit: dict[str, list[str]] = {}
         current_hash = ""
@@ -708,6 +815,7 @@ class RepoService:
             [
                 "show",
                 "--no-patch",
+                "--no-renames",
                 "--date=iso-strict",
                 "--format=%H%n%P%n%an%n%ae%n%ad%n%s%n%b",
                 commit_hash,
@@ -727,8 +835,20 @@ class RepoService:
             else ["--root", "--end-of-options", full_hash]
         )
         diff_tree = ["diff-tree", "-r", "--no-commit-id", "--find-renames", "--no-textconv"]
-        numstat_out = run_git(self.repo_dir, [*diff_tree, "--numstat", "-z", *compared])
-        patch_out = run_git(self.repo_dir, [*diff_tree, "--patch", *compared])
+        try:
+            numstat_out = run_git(self.repo_dir, [*diff_tree, "--numstat", "-z", *compared])
+            patch_out = run_git(self.repo_dir, [*diff_tree, "--patch", *compared])
+        except RuntimeError:
+            if not self._without_contents():
+                raise
+            # The changed paths without counts or a patch, which need the files.
+            self._changes_missing.add(commit_hash)
+            names = run_git(
+                self.repo_dir,
+                ["diff-tree", "-r", "--no-commit-id", "-z", "--name-only", *compared],
+            )
+            numstat_out = "".join(f"-\t-\t{path}\0" for path in names.split("\0") if path)
+            patch_out = ""
 
         file_changes: list[CommitFileChange] = []
         records = numstat_out.split("\0")

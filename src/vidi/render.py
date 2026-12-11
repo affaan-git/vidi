@@ -313,6 +313,7 @@ def build_language_summary(
     *,
     width: int,
     highlighted_index: int | None = None,
+    empty_message: str | None = None,
 ) -> Group:
     """Render the language breakdown as a compact, wrapping legend.
 
@@ -320,7 +321,7 @@ def build_language_summary(
     panel width. The highlighted entry is drawn bold in the accent color.
     """
     if not language_stats:
-        return Group(Text("No language data", style=make_style(palette.muted)))
+        return Group(Text(empty_message or "No language data", style=make_style(palette.muted)))
 
     label_width = _language_label_width(width)
     lines: list[Text] = []

@@ -26,6 +26,7 @@ from .commit_files import CommitFilesScreen
 from .shared import (
     BACK_GROUP,
     COMMIT_GROUP,
+    FILES_MISSING,
     JUMP_GROUP,
     MOVE_GROUP,
     PAGE_GROUP,
@@ -831,7 +832,7 @@ class CommitDetailScreen(DebouncedResize, ModalScreen[None]):
                 styles.append(line_styles["plain"])
             self._append_patch_lines(lines, styles, section.patch, line_styles)
         if not sections:
-            lines.append("No diff available for this selection.")
+            lines.append(self._no_patch_message("No diff available for this selection."))
             styles.append(make_style(palette.muted, bold=True))
         self._selected_patch_scroll().set_lines(lines, styles)
 
@@ -861,7 +862,7 @@ class CommitDetailScreen(DebouncedResize, ModalScreen[None]):
             styles.append(line_styles["plain"])
             self._append_patch_lines(lines, styles, section.patch, line_styles)
         if not self.detail.patch_sections:
-            lines.append("No patch available for this commit.")
+            lines.append(self._no_patch_message("No patch available for this commit."))
             styles.append(make_style(palette.muted, bold=True))
         self._full_patch_scroll().set_lines(lines, styles)
 
@@ -882,6 +883,16 @@ class CommitDetailScreen(DebouncedResize, ModalScreen[None]):
             self._fill_full_patch(line_styles)
             self._active_patch_scroll().search(self._search_query)
         self.query_one("#commit-detail-patch-title", Static).update(self._build_patch_title())
+
+    def _no_patch_message(self, message: str) -> str:
+        if self.service.changes_missing(self.commit_hash):
+            self.app.offer_fetching()
+            return FILES_MISSING
+        return message
+
+    def reload_files(self) -> None:
+        self._full_patch_ready = False
+        self._show_commit(self.commit_hash)
 
     def apply_wrap_settings(self) -> None:
         for view in (self._selected_patch_scroll(), self._full_patch_scroll()):

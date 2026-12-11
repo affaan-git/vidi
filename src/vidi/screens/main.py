@@ -45,7 +45,7 @@ from ..utils import rel_time, truncate_middle, utc_now
 from .branch_picker import BranchPickerScreen
 from .commit_detail import CommitDetailScreen
 from .commit_files import CommitFilesScreen
-from .shared import MOVE_GROUP, DebouncedResize
+from .shared import FILES_MISSING, MOVE_GROUP, DebouncedResize
 
 # Commit table row cap, set to cover the commits the graph spans.
 MAX_VISIBLE_COMMITS = 500
@@ -305,6 +305,7 @@ class MainScreen(DebouncedResize, Screen[None]):
         # Language breakdown of the highlighted commit's tree.
         self._language_stats: list[LanguageStat] = []
         self._language_files: dict[str, list[str]] = {}
+        self._languages_missing = False
         self.scanned_file_count = service.scanned_file_count(context)
         self._theme_palette = resolve_theme_palette(self.app.current_theme)
         self._branch_data_cache: dict[str, BranchData] = {}
@@ -698,9 +699,20 @@ class MainScreen(DebouncedResize, Screen[None]):
             )
             if suffix:
                 details.append(suffix, style=make_style(palette.muted))
+        if self.service.changes_missing(selected_commit.commit_hash):
+            details.append(f"\n\n{FILES_MISSING}", style=make_style(palette.muted, bold=True))
+            self.app.offer_fetching()
         details_static.update(details)
         if reset_scroll:
             self._scroll_details_home()
+
+    def reload_files(self) -> None:
+        """Re-read the commits after git may fetch more or fewer files."""
+        for branch in list(self._branch_data_cache):
+            if branch != self.selected_branch:
+                del self._branch_data_cache[branch]
+        self._ensure_branch_loaded(self.selected_branch, reload=True)
+        self._redraw_panels()
 
     def reload_language_panel(self) -> None:
         """Re-read languages after the scan settings changed."""
@@ -716,6 +728,11 @@ class MainScreen(DebouncedResize, Screen[None]):
             )
         else:
             self._language_stats, self._language_files = [], {}
+        self._languages_missing = bool(
+            self.selected_commit_hash and self.service.tree_missing(self.selected_commit_hash)
+        )
+        if self._languages_missing:
+            self.app.offer_fetching()
         self.query_one("#language-title", Static).update(
             build_language_title(self._language_stats, self._theme_palette)
         )
@@ -742,6 +759,7 @@ class MainScreen(DebouncedResize, Screen[None]):
                 self._theme_palette,
                 width=width,
                 highlighted_index=highlighted,
+                empty_message=FILES_MISSING if self._languages_missing else None,
             )
         )
         bar_widget = self.query_one("#language-bar", Static)

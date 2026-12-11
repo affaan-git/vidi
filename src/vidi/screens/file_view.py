@@ -13,7 +13,14 @@ from textual.widgets import Footer, Input, Static
 from ..repository import RepoService
 from ..text_view import TextView
 from ..theme import make_style, resolve_theme_palette
-from .shared import BACK_GROUP, JUMP_GROUP, MOVE_GROUP, PAGE_GROUP, SEARCH_GROUP
+from .shared import (
+    BACK_GROUP,
+    FILES_MISSING,
+    JUMP_GROUP,
+    MOVE_GROUP,
+    PAGE_GROUP,
+    SEARCH_GROUP,
+)
 
 
 class FileViewScreen(ModalScreen[None]):
@@ -119,9 +126,12 @@ class FileViewScreen(ModalScreen[None]):
             make_style(palette.selected_fg, background=palette.selected_bg),
             make_style(palette.selected_fg, background=palette.primary, bold=True),
         )
+        missing = content is None and self._service.file_missing(self._commit_hash, self._path)
+        if missing:
+            self.app.offer_fetching()
         if content is None:
             view.set_lines(
-                ["Unable to show this file (it may be binary)."],
+                [FILES_MISSING if missing else "Unable to show this file (it may be binary)."],
                 make_style(palette.muted, bold=True),
             )
             view.search("")
@@ -143,6 +153,10 @@ class FileViewScreen(ModalScreen[None]):
 
     def apply_wrap_settings(self) -> None:
         self._scroll().wrap = self.app.wrap_file_view
+
+    def reload_files(self) -> None:
+        self._load_content()
+        self._render_view()
 
     def _render_view(self) -> None:
         palette = resolve_theme_palette(self.app.current_theme)
