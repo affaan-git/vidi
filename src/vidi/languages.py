@@ -140,13 +140,144 @@ _EMACS_MODELINE = re.compile(
     rb"([^:;\s]+)(?=[ \t;]|(?<![-*])-\*-).*?-\*-",
     re.IGNORECASE | re.MULTILINE,
 )
-_VIM_MODELINE = re.compile(
-    rb"(?:(?:^|[ \t])(?:vi|Vi(?=m))(?:m[<=>]?[0-9]+|m)?|[ \t]ex)"
-    rb"(?=:(?=[ \t]*set?[ \t][^\r\n:]+:)|:(?![ \t]*set?[ \t]))"
-    rb"(?:(?:[ \t]*:[ \t]*|[ \t])\w*(?:[ \t]*=(?:[^\\\s]|\\.)*)?)*"
-    rb"[ \t:](?:filetype|ft|syntax)[ \t]*=(\w+)(?=$|\s|:)",
-    re.MULTILINE,
-)
+_VIM_START = re.compile(rb"(?=^vi|^Vim|[ \t](?:vi|Vim|ex))")
+_SPACE_TAB = b" \t"
+_WHITESPACE = b" \t\n\r\x0b\x0c"
+_WORD_BYTES = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
+
+
+def _vim_heads(line: bytes, start: int) -> Iterator[int]:
+    """Ends of the vi, vim or ex word that Linguist's pattern tries at start, in its order."""
+    heads = [start] if start == 0 else []
+    if line[start] in _SPACE_TAB:
+        heads.append(start + 1)
+    for head in heads:
+        if line.startswith(b"vi", head) or line.startswith(b"Vim", head):
+            end = head + 2
+            if line.startswith(b"m", end):
+                for digits in ([end + 2] if line[end + 1] in b"<=>" else []) + [end + 1]:
+                    last = digits
+                    while line[last] in b"0123456789":
+                        last += 1
+                    yield from range(last, digits, -1)
+                yield end + 1
+            yield end
+    if line[start] in _SPACE_TAB and line.startswith(b"ex", start + 1):
+        yield start + 3
+
+
+def _vim_opens(line: bytes, end: int) -> bool:
+    if line[end] != ord(":"):
+        return False
+    start = end + 1
+    while line[start] in _SPACE_TAB:
+        start += 1
+    for word in (b"set", b"se"):
+        after = start + len(word)
+        if line.startswith(word, start) and line[after] in _SPACE_TAB:
+            last = after + 1
+            while line[last] not in b"\r\n:":
+                last += 1
+            return last > after + 1 and line[last] == ord(":")
+    return True
+
+
+def _vim_filetype(line: bytes, start: int, wanted: bytes | None) -> bytes | None:
+    if line[start] not in b" \t:":
+        return None
+    for name in (b"filetype", b"ft", b"syntax"):
+        if line.startswith(name, start + 1):
+            end = start + 1 + len(name)
+            break
+    else:
+        return None
+    while line[end] in _SPACE_TAB:
+        end += 1
+    if line[end] != ord("="):
+        return None
+    first = last = end + 1
+    while line[last] in _WORD_BYTES:
+        last += 1
+    found = line[first:last]
+    if not found or wanted not in (None, found):
+        return None
+    return found if line[last] in _WHITESPACE or line[last] == ord(":") else None
+
+
+def _vim_options(line: bytes, starts: list[int], wanted: bytes | None) -> bytes | None:
+    """The filetype Linguist's pattern finds after the first of starts that leads to one.
+
+    The pattern repeats option=value pairs before the filetype. For each position, the
+    tables hold the last choice in the pattern's order that still reaches a filetype.
+    """
+    size = len(line)
+    spaces_end = list(range(size))
+    reaches = [False] * size
+    after_space = [None] * (size + 1)
+    after_word = [None] * (size + 1)
+    after_value = [None] * (size + 1)
+    for position in range(size - 1, min(starts) - 1, -1):
+        byte = line[position]
+        if byte in _SPACE_TAB:
+            spaces_end[position] = spaces_end[position + 1]
+        mark = spaces_end[position]
+        reaches[position] = (
+            (line[mark] == ord(":") and after_space[mark + 1] is not None)
+            or (byte in _SPACE_TAB and after_word[position + 1] is not None)
+            or _vim_filetype(line, position, wanted) is not None
+        )
+        if byte in _WORD_BYTES and after_word[position + 1] is not None:
+            after_word[position] = after_word[position + 1]
+        elif reaches[position] or (line[mark] == ord("=") and after_value[mark + 1] is not None):
+            after_word[position] = position
+        if byte in _SPACE_TAB and after_space[position + 1] is not None:
+            after_space[position] = after_space[position + 1]
+        elif after_word[position] is not None:
+            after_space[position] = position
+        if byte == ord("\\") and line[position + 1] != ord("\n"):
+            step = position + 2
+        elif byte != ord("\\") and byte not in _WHITESPACE:
+            step = position + 1
+        else:
+            step = None
+        if step is not None and after_value[step] is not None:
+            after_value[position] = after_value[step]
+        elif reaches[position]:
+            after_value[position] = position
+    for position in starts:
+        if not reaches[position]:
+            continue
+        while True:
+            mark = spaces_end[position]
+            if line[mark] == ord(":") and after_space[mark + 1] is not None:
+                word = after_space[mark + 1]
+            elif line[position] in _SPACE_TAB and after_word[position + 1] is not None:
+                word = position + 1
+            else:
+                return _vim_filetype(line, position, wanted)
+            position = after_word[word]
+            mark = spaces_end[position]
+            if line[mark] == ord("=") and after_value[mark + 1] is not None:
+                position = after_value[mark + 1]
+    return None
+
+
+def _vim_modeline(text: bytes, wanted: bytes | None = None) -> bytes | None:
+    """The filetype Linguist's Vim modeline pattern finds, limited to `wanted` when given."""
+    for line in text.split(b"\n"):
+        line += b"\n"
+        starts = [
+            end
+            for found in _VIM_START.finditer(line)
+            for end in _vim_heads(line, found.start())
+            if _vim_opens(line, end)
+        ]
+        filetype = _vim_options(line, starts, wanted) if starts else None
+        if filetype is not None:
+            return filetype
+    return None
+
+
 # Text every modeline holds.
 _MODELINE_HINT = re.compile(rb"-\*-|(?:^|[ \t])(?:vim?|Vim)[<=>]?[0-9]*:|[ \t]ex:", re.MULTILINE)
 
@@ -159,12 +290,10 @@ def _modeline(header: bytes, footer: bytes, risky: str) -> list[str]:
         return []
     if risky == DEFER:
         raise Slow
-    for pattern in (_EMACS_MODELINE, _VIM_MODELINE):
-        found = pattern.search(text)
-        if found:
-            language = find(found.group(1).decode("latin-1"))
-            return [language] if language else []
-    return []
+    found = _EMACS_MODELINE.search(text)
+    name = found.group(1) if found else _vim_modeline(text)
+    language = find(name.decode("latin-1")) if name is not None else None
+    return [language] if language else []
 
 
 _SCRIPT = re.compile(rb"#!\s*\S+")
@@ -258,6 +387,8 @@ def _holds(condition: tuple, text: bytes) -> bool:
         return all(_holds(part, text) for part in condition[1])
     if kind == "always":
         return True
+    if kind == "vim":
+        return _vim_modeline(text, condition[1].encode("ascii")) is not None
     found = _compiled(condition[1]).search(text) is not None
     return found if kind == "match" else not found
 

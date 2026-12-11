@@ -149,13 +149,25 @@ class DetectionTests(unittest.TestCase):
             ("a.txt", "# -*- mode: ruby -*-\n", "Ruby"),
             ("a.py", middle + "# vi: ft=ruby\n", "Ruby"),
             ("a.py", middle + "# vi: ft=ruby\n" + middle, "Python"),
+            ("a.py", "# vim: ft=python sw=2 ft=ruby\n", "Ruby"),
+            ("a.py", "# vim: titlestring=\\ ft=ruby:\n", "Python"),
             ("a.py", '" UseVimball\n# vim: ft=ruby\n', "Python"),
+            # An unknown Emacs mode leaves the .txt heuristics to decide.
+            ("a.txt", "-*- mode: zzz -*-\nvim: ft=help\n", "Vim Help File"),
+            ("a.txt", "-*- mode: zzz -*-\nvim: ft=helpx\n", "Text"),
             # Linguist ignores lines from files over 1 MB.
             ("a.py", "# vim: ft=ruby\n" + "x" * (1024 * 1024), "Python"),
         ]
         for path, content, language in cases:
             with self.subTest(content=content[:40]):
                 self.assertEqual(languages.detect(path, content), language)
+
+    def test_vim_modelines_stay_fast(self) -> None:
+        for repeats in (16, 50_000):
+            content = b"vim:" + b" :" * repeats + b"\n"
+            started = time.perf_counter()
+            languages.analyze("a.txt", content, len(content))
+            self.assertLess(time.perf_counter() - started, 0.5, repeats)
 
     def test_shebangs_follow_linguist(self) -> None:
         cases = [

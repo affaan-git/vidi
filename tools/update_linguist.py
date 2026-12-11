@@ -239,6 +239,19 @@ def required_text(pattern: str) -> str:
     return best
 
 
+# Linguist's Vim modeline pattern with a fixed filetype, which vidi matches with its own code.
+VIM_MODELINE = re.compile(
+    re.escape(
+        r"(?:(?:^|[ \t])(?:vi|Vi(?=m))(?:m[<=>]?[0-9]+|m)?|[ \t]ex)"
+        r"(?=:(?=[ \t]*set?[ \t][^\r\n:]+:)|:(?![ \t]*set?[ \t]))"
+        r"(?:(?:[ \t]*:[ \t]*|[ \t])\w*(?:[ \t]*=(?:[^\\\s]|\\.)*)?)*"
+        r"[ \t:](?:filetype|ft|syntax)[ \t]*="
+    )
+    + r"\((\w+)\)"
+    + re.escape(r"(?=$|\s|:)")
+)
+
+
 def join_patterns(value) -> str:
     patterns = value if isinstance(value, list) else [value]
     return "|".join(f"(?:{p})" for p in patterns) if len(patterns) > 1 else patterns[0]
@@ -253,6 +266,9 @@ def condition(rule: dict, named: dict[str, str], dropped: list[str]):
         pattern = compiled_or_none(named[rule["named_pattern"]], dropped)
         return None if pattern is None else ("match", pattern)
     if "pattern" in rule:
+        vim = VIM_MODELINE.fullmatch(join_patterns(rule["pattern"]))
+        if vim:
+            return ("vim", vim.group(1))
         pattern = compiled_or_none(join_patterns(rule["pattern"]), dropped)
         return None if pattern is None else ("match", pattern)
     if "negative_pattern" in rule:
