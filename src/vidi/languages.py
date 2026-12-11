@@ -389,7 +389,8 @@ def _holds(condition: tuple, text: bytes) -> bool:
         return True
     if kind == "vim":
         return _vim_modeline(text, condition[1].encode("ascii")) is not None
-    found = _compiled(condition[1]).search(text) is not None
+    _, pattern, required = condition
+    found = required.encode("latin-1") in text and _compiled(pattern).search(text) is not None
     return found if kind == "match" else not found
 
 

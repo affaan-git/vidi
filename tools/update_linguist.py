@@ -257,23 +257,25 @@ def join_patterns(value) -> str:
     return "|".join(f"(?:{p})" for p in patterns) if len(patterns) > 1 else patterns[0]
 
 
+def searched(kind: str, pattern: str, dropped: list[str]) -> tuple[str, str, str] | None:
+    converted = compiled_or_none(pattern, dropped)
+    return None if converted is None else (kind, converted, required_text(converted))
+
+
 def condition(rule: dict, named: dict[str, str], dropped: list[str]):
     """A rule's condition as nested tuples, or None when a pattern cannot be converted."""
     if "and" in rule:
         parts = [condition(part, named, dropped) for part in rule["and"]]
         return None if any(part is None for part in parts) else ("all", tuple(parts))
     if "named_pattern" in rule:
-        pattern = compiled_or_none(named[rule["named_pattern"]], dropped)
-        return None if pattern is None else ("match", pattern)
+        return searched("match", named[rule["named_pattern"]], dropped)
     if "pattern" in rule:
         vim = VIM_MODELINE.fullmatch(join_patterns(rule["pattern"]))
         if vim:
             return ("vim", vim.group(1))
-        pattern = compiled_or_none(join_patterns(rule["pattern"]), dropped)
-        return None if pattern is None else ("match", pattern)
+        return searched("match", join_patterns(rule["pattern"]), dropped)
     if "negative_pattern" in rule:
-        pattern = compiled_or_none(join_patterns(rule["negative_pattern"]), dropped)
-        return None if pattern is None else ("absent", pattern)
+        return searched("absent", join_patterns(rule["negative_pattern"]), dropped)
     return ("always",)
 
 

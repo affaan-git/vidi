@@ -169,6 +169,12 @@ class DetectionTests(unittest.TestCase):
             languages.analyze("a.txt", content, len(content))
             self.assertLess(time.perf_counter() - started, 0.5, repeats)
 
+    def test_heuristics_skip_patterns_whose_text_is_missing(self) -> None:
+        content = b"\n" * 50 * 1024
+        started = time.perf_counter()
+        languages.analyze("a.rs", content, len(content))
+        self.assertLess(time.perf_counter() - started, 0.5)
+
     def test_shebangs_follow_linguist(self) -> None:
         cases = [
             ("notes.txt", "#!/usr/bin/env python3\nprint(1)\n", "Python"),
